@@ -116,15 +116,66 @@ function ConvertFrom-AppTag {
     return $tag
 }
 
+function ConvertFrom-LegacyDetectionScript {
+    # The WinGet id out of a detection script of the toolkit before tags existed
+    # ($wingetAppId = '7zip.7zip'); $null when the script is not one of those.
+    param([string]$ScriptContent)
+
+    if (-not $ScriptContent) { return $null }
+    try { $scriptText = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($ScriptContent)) }
+    catch { return $null }
+    $idMatch = [regex]::Match($scriptText, '(?im)^\s*\$wingetAppId\s*=\s*[''"]([^''"\r\n]+)[''"]')
+    if (-not $idMatch.Success -or $idMatch.Groups[1].Value -like "__*__") { return $null }
+    return $idMatch.Groups[1].Value.Trim()
+}
+
+function Test-LegacyAppVersion {
+    # The older toolkit wrote the app version as winget, Winget or WinGet over the years
+    # (-eq ignores case). Nothing else counts: "WinGet 2" or "1.0" is somebody else's app.
+    param([string]$AppVersion)
+    return (([string]$AppVersion).Trim() -eq $displayVersion)
+}
+
+function Get-LegacyAppSettingsToken {
+    # Settings of an app the older toolkit uploaded: id from its detection script, context
+    # from the install experience. An installer override only lived inside the package and
+    # cannot be read back. $null when the app is not recognisable.
+    param([Parameter(Mandatory)][string]$AppId)
+
+    $app = Invoke-IntuneGraphRequest -Path "$mobileAppsPath/$AppId"
+    $wingetAppId = @(@($app.rules) + @($app.detectionRules) | Where-Object { $_ } |
+            ForEach-Object { ConvertFrom-LegacyDetectionScript -ScriptContent $_.scriptContent } | Where-Object { $_ }) | Select-Object -First 1
+    if (-not $wingetAppId) { return $null }
+    $context = "system"
+    if ($app.installExperience.runAsAccount -eq "user") { $context = "user" }
+    return (New-AppSettingsToken -WingetAppId $wingetAppId -Context $context)
+}
+
 function Get-ManagedApp {
-    # Every Win32 app in the tenant that carries this toolkit's tag.
+    # Every Win32 app in the tenant that carries this toolkit's tag, plus the apps of the
+    # older toolkit: no tag, app version "WinGet" in any casing. Those count as outdated.
     param([Parameter(Mandatory)][string]$TemplateHash)
 
     $filter = [uri]::EscapeDataString("isof('microsoft.graph.win32LobApp')")
-    $apps = Get-IntuneGraphCollection -Path "$($mobileAppsPath)?`$filter=$filter&`$select=id,displayName,notes,publishingState"
+    # No $select: displayVersion belongs to the Win32 type and cannot be selected on the base collection.
+    $apps = Get-IntuneGraphCollection -Path "$($mobileAppsPath)?`$filter=$filter"
     foreach ($app in $apps) {
         $tag = ConvertFrom-AppTag -Notes $app.notes
-        if ($null -eq $tag) { continue }
+        $isLegacy = $false
+        if ($null -eq $tag) {
+            if (-not (Test-LegacyAppVersion -AppVersion $app.displayVersion)) { continue }
+            try { $legacyToken = Get-LegacyAppSettingsToken -AppId $app.id }
+            catch {
+                Write-Log "$($app.displayName): app version '$($app.displayVersion)' but not readable, app ignored - $($_.Exception.Message)" -Tag "Warn"
+                continue
+            }
+            if (-not $legacyToken) {
+                Write-Log "$($app.displayName): app version '$($app.displayVersion)' but no WinGet id in its detection script, app ignored." -Tag "Warn"
+                continue
+            }
+            $tag = @{ settings = $legacyToken; templates = "older toolkit" }
+            $isLegacy = $true
+        }
         try { $settings = ConvertFrom-AppSettingsToken -Token $tag.settings }
         catch {
             Write-Log "$($app.displayName): tag unreadable, app ignored - $($_.Exception.Message)" -Tag "Warn"
@@ -138,6 +189,8 @@ function Get-ManagedApp {
             SettingsToken = [string]$tag.settings
             TemplateHash  = [string]$tag.templates
             IsCurrent     = ([string]$tag.templates -eq $TemplateHash)
+            # Uploaded by the toolkit before tags: adopted (and tagged) with its first update.
+            IsLegacy      = $isLegacy
             # No committed content: left behind by an upload that never finished.
             IsUnfinished  = ([string]$app.publishingState -eq "notPublished")
         }
@@ -269,34 +322,37 @@ function Get-LocalIconBase64 {
     return [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($iconFile.FullName))
 }
 
-function Get-AppIconBase64 {
+function Get-AppIconContent {
     # A PNG in the icons folder always wins - nothing is downloaded then. Otherwise the
-    # catalog's icon, then what the tenant app already has.
+    # icon the app in Intune already has is kept; the catalog's icon is only for an app
+    # without one. Returns the largeIcon value, or $null.
     param([Parameter(Mandatory)]$Package, [Parameter(Mandatory)]$Session, [string]$ExistingAppId)
 
     # File names cannot hold every character an app name can ("Foo: Bar" -> "Foo_ Bar.png").
     $invalidCharacters = "[" + [regex]::Escape(([System.IO.Path]::GetInvalidFileNameChars() -join "")) + ':*?"<>|]'
     $candidates = @($Package.Name, ($Package.Name -replace $invalidCharacters, "_"), $Package.Id)
     $iconBase64 = Get-LocalIconBase64 -IconsDirectory $Session.IconsDirectory -Candidates $candidates
-    if ($iconBase64) { return $iconBase64 }
-
-    try {
-        $catalogIcon = Get-WingetIconPng -Package $Package
-        if ($null -ne $catalogIcon) {
-            Write-Log "$($Package.Name): icon from the WinGet catalog." -Tag "Get"
-            return [Convert]::ToBase64String($catalogIcon)
-        }
-    }
-    catch {
-        Write-Log "$($Package.Name): catalog icon not downloaded - $($_.Exception.Message)" -Tag "Warn"
-    }
+    if ($iconBase64) { return (New-IconContent -IconBase64 $iconBase64) }
 
     if ($ExistingAppId) {
         $existing = Invoke-IntuneGraphRequest -Path "$mobileAppsPath/$($ExistingAppId)?`$select=id,largeIcon"
         if ($existing.largeIcon -and $existing.largeIcon.value) {
             Write-Log "$($Package.Name): icon kept from Intune." -Tag "Get"
-            return [string]$existing.largeIcon.value
+            $iconType = [string]$existing.largeIcon.type
+            if (-not $iconType) { $iconType = "image/png" }
+            return @{ "@odata.type" = "microsoft.graph.mimeContent"; type = $iconType; value = [string]$existing.largeIcon.value }
         }
+    }
+
+    try {
+        $catalogIcon = Get-WingetIconPng -Package $Package
+        if ($null -ne $catalogIcon) {
+            Write-Log "$($Package.Name): icon from the WinGet catalog." -Tag "Get"
+            return (New-IconContent -IconBase64 ([Convert]::ToBase64String($catalogIcon)))
+        }
+    }
+    catch {
+        Write-Log "$($Package.Name): catalog icon not downloaded - $($_.Exception.Message)" -Tag "Warn"
     }
     Write-Log "$($Package.Name): no icon (none in icons/, no PNG in the catalog)." -Tag "Info"
     return $null
@@ -485,6 +541,27 @@ function Set-AppGroupAssignment {
     Write-Log "$($Package.Name): assigned to its RQ and AV group." -Tag "Ok"
 }
 
+function Restore-AppAssignment {
+    # An update never changes assignments. This proves it after every update, and puts
+    # back what is gone should Intune ever drop one.
+    param([Parameter(Mandatory)][string]$AppId, [Parameter(Mandatory)][string]$AppName, [object[]]$AssignmentsBefore = @())
+
+    if ($AssignmentsBefore.Count -eq 0) { return }
+    $assignmentIdsNow = @(Get-IntuneGraphCollection -Path "$mobileAppsPath/$AppId/assignments" | ForEach-Object { $_.id })
+    $lostAssignments  = @($AssignmentsBefore | Where-Object { $assignmentIdsNow -notcontains $_.id })
+    if ($lostAssignments.Count -eq 0) {
+        Write-Log "${AppName}: $($AssignmentsBefore.Count) assignment(s) kept." -Tag "Get"
+        return
+    }
+
+    Write-Log "${AppName}: $($lostAssignments.Count) of $($AssignmentsBefore.Count) assignment(s) gone after the update - restoring..." -Tag "Warn"
+    $assignments = @($AssignmentsBefore | ForEach-Object {
+            @{ "@odata.type" = "#microsoft.graph.mobileAppAssignment"; intent = $_.intent; target = $_.target; settings = $_.settings }
+        })
+    Invoke-IntuneGraphRequest -Method POST -Path "$mobileAppsPath/$AppId/assign" -Body @{ mobileAppAssignments = $assignments } | Out-Null
+    Write-Log "${AppName}: assignments restored." -Tag "Ok"
+}
+
 # ---------------------------[ Dependencies ]---------------------------
 
 function Set-AppDependency {
@@ -597,8 +674,8 @@ function Publish-WingetApp {
     $body     = New-Win32AppBody -Package $package -Settings $settings -SettingsToken $settingsToken -Session $Session
     $existingAppId = ""
     if ($null -ne $existing) { $existingAppId = $existing.Id }
-    $iconBase64 = Get-AppIconBase64 -Package $package -Session $Session -ExistingAppId $existingAppId
-    if ($iconBase64) { $body["largeIcon"] = New-IconContent -IconBase64 $iconBase64 }
+    $iconContent = Get-AppIconContent -Package $package -Session $Session -ExistingAppId $existingAppId
+    if ($iconContent) { $body["largeIcon"] = $iconContent }
 
     $isNew = ($null -eq $existing)
     if ($isNew) {
@@ -617,7 +694,11 @@ function Publish-WingetApp {
     else {
         # Content first, properties once Intune has published it.
         Write-Log "$($package.Name) ($($package.Id)): updating the app in place..." -Tag "Run"
+        if ($existing.IsLegacy) {
+            Write-Log "$($package.Name): uploaded by the older toolkit - an installer override it had is not carried over (deploy with -Override to set one)." -Tag "Warn"
+        }
         $appId = $existing.Id
+        $assignmentsBefore = @(Get-IntuneGraphCollection -Path "$mobileAppsPath/$appId/assignments")
         Send-AppContent -AppId $appId -Content $Session.Content
         [void]$Session.ManagedApps.Remove($existing)
     }
@@ -625,14 +706,15 @@ function Publish-WingetApp {
 
     if (-not $isNew) {
         Invoke-IntuneGraphRequest -Method PATCH -Path "$mobileAppsPath/$appId" -Body $body | Out-Null
+        Restore-AppAssignment -AppId $appId -AppName $package.Name -AssignmentsBefore $assignmentsBefore
     }
-    elseif ($iconBase64) {
+    elseif ($iconContent) {
         # Intune drops the icon while it processes new content; set it again.
-        Invoke-IntuneGraphRequest -Method PATCH -Path "$mobileAppsPath/$appId" -Body @{ "@odata.type" = $win32AppType; largeIcon = (New-IconContent -IconBase64 $iconBase64) } | Out-Null
+        Invoke-IntuneGraphRequest -Method PATCH -Path "$mobileAppsPath/$appId" -Body @{ "@odata.type" = $win32AppType; largeIcon = $iconContent } | Out-Null
     }
     $Session.ManagedApps.Add([PSCustomObject]@{
             Id = $appId; DisplayName = $package.Name; WingetAppId = $package.Id; Settings = $settings
-            SettingsToken = $settingsToken; TemplateHash = $Session.TemplateHash; IsCurrent = $true; IsUnfinished = $false
+            SettingsToken = $settingsToken; TemplateHash = $Session.TemplateHash; IsCurrent = $true; IsLegacy = $false; IsUnfinished = $false
         })
 
     if ($Session.Config.deployDependencies -and $package.Dependencies.Count -gt 0) {
@@ -654,13 +736,52 @@ function Publish-WingetApp {
     return [PSCustomObject]@{ Id = $appId; Name = $package.Name; IsNew = $isNew }
 }
 
-# ---------------------------[ Prerequisite: WinGet in system context ]---------------------------
-# prerequisites/Winget-SystemContext.ps1 as an Intune platform script. Recognised by its
-# display name; current when the SHA-256 in its description equals the local file.
+# ---------------------------[ Scripts: platform script and remediation ]---------------------------
+# Scripts this toolkit keeps in Intune. Recognised by display name; current when the
+# SHA-256 in the description equals the local file(s).
 
-$platformScriptsPath     = "deviceManagement/deviceManagementScripts"
-$prerequisiteDisplayName = "Winget - System Context"
-$hashMarker              = "sha256:"
+$hashMarker = "sha256:"
+
+# Daily, device time. Noon: most devices are switched on then.
+$remediationSchedule = @{
+    "@odata.type" = "#microsoft.graph.deviceHealthScriptDailySchedule"
+    interval      = 1
+    useUtc        = $false
+    time          = "12:00:00.0000000"
+}
+
+function Get-ManagedScript {
+    # The scripts of this toolkit. Name is the display name without its emoji (console
+    # fonts and the source files are ASCII); FormerNames are adopted and renamed on deploy.
+    param([Parameter(Mandatory)][string]$ToolkitRoot)
+
+    $gearEmoji   = [string][char]0x2699 + [string][char]0xFE0F
+    $puzzleEmoji = [char]::ConvertFromUtf32(0x1F9E9)
+    $cycleEmoji  = [char]::ConvertFromUtf32(0x1F504)
+    $pairFolder  = Join-Path $ToolkitRoot "remediations"
+    return @(
+        [PSCustomObject]@{
+            Key          = "prerequisite"
+            Kind         = "platform script"
+            Name         = "Enable - WinGet for SYSTEM"
+            DisplayName  = "$puzzleEmoji Enable - WinGet for SYSTEM"
+            FormerNames  = @("Winget - System Context", "$gearEmoji Set - WinGet System Context")
+            Description  = "Makes winget usable for the SYSTEM account."
+            FilePaths    = @(Join-Path (Join-Path $ToolkitRoot "prerequisites") "Enable-WingetSystemContext.ps1")
+            GraphPath    = "deviceManagement/deviceManagementScripts"
+        },
+        [PSCustomObject]@{
+            Key          = "remediation"
+            Kind         = "remediation"
+            Name         = "Update - WinGet Apps"
+            DisplayName  = "$cycleEmoji Update - WinGet Apps"
+            FormerNames  = @()
+            Description  = "Upgrades installed apps with winget."
+            FilePaths    = @((Join-Path $pairFolder "detection.ps1"), (Join-Path $pairFolder "remediation.ps1"))
+            GraphPath    = "deviceManagement/deviceHealthScripts"
+        }
+    )
+}
 
 function Get-FileSha256 {
     param([Parameter(Mandatory)][string]$Path)
@@ -670,65 +791,112 @@ function Get-FileSha256 {
     return (($hashBytes | ForEach-Object { $_.ToString("x2") }) -join "")
 }
 
-function Get-PrerequisiteState {
-    # Id, State (missing / outdated / ok) and IsAssignedToAllDevices. Read-only.
-    param([Parameter(Mandatory)][string]$ScriptPath)
+function Get-ManagedScriptHash {
+    # One hash for the script; a pair is hashed file by file, shortened to fit the description.
+    param([Parameter(Mandatory)]$Script)
 
-    $existing = @(Get-IntuneGraphCollection -Path "$($platformScriptsPath)?`$select=id,displayName,description") |
-        Where-Object { $_.displayName -eq $prerequisiteDisplayName } | Select-Object -First 1
+    $fileHashes = @($Script.FilePaths | ForEach-Object { Get-FileSha256 -Path $_ })
+    if ($fileHashes.Count -eq 1) { return $fileHashes[0] }
+    return (($fileHashes | ForEach-Object { $_.Substring(0, 16) }) -join "-")
+}
+
+function Get-ManagedScriptState {
+    # Id, State (missing / outdated / ok) and IsAssignedToAllDevices. Read-only.
+    param([Parameter(Mandatory)]$Script)
+
+    $knownNames = @($Script.DisplayName) + @($Script.FormerNames)
+    $existing = @(Get-IntuneGraphCollection -Path "$($Script.GraphPath)?`$select=id,displayName,description") |
+        Where-Object { $knownNames -contains $_.displayName } | Select-Object -First 1
     if ($null -eq $existing) {
         return [PSCustomObject]@{ Id = $null; State = "missing"; IsAssignedToAllDevices = $false }
     }
 
+    $isCurrent = ($existing.displayName -eq $Script.DisplayName) -and ([string]$existing.description -like "*$hashMarker$(Get-ManagedScriptHash -Script $Script)*")
     $state = "outdated"
-    if ([string]$existing.description -like "*$hashMarker$(Get-FileSha256 -Path $ScriptPath)*") { $state = "ok" }
-    $assignments = @(Get-IntuneGraphCollection -Path "$platformScriptsPath/$($existing.id)/assignments")
+    if ($isCurrent) { $state = "ok" }
+    $assignments = @(Get-IntuneGraphCollection -Path "$($Script.GraphPath)/$($existing.id)/assignments")
     $isAssigned  = @($assignments | Where-Object { $_.target.'@odata.type' -eq $allDevicesTarget["@odata.type"] }).Count -gt 0
     return [PSCustomObject]@{ Id = $existing.id; State = $state; IsAssignedToAllDevices = $isAssigned }
 }
 
-function Publish-Prerequisite {
-    # Creates or updates the platform script. -AssignAllDevices also assigns it to All
-    # devices; without it existing assignments are left alone. Returns the state afterwards.
-    param([Parameter(Mandatory)][string]$ScriptPath, [switch]$AssignAllDevices)
+function ConvertTo-Base64File {
+    param([Parameter(Mandatory)][string]$Path)
+    return [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($Path))
+}
 
-    $current  = Get-PrerequisiteState -ScriptPath $ScriptPath
-    $scriptId = $current.Id
+function New-ManagedScriptBody {
+    param([Parameter(Mandatory)]$Script)
+
     $body = @{
-        "@odata.type"         = "#microsoft.graph.deviceManagementScript"
-        displayName           = $prerequisiteDisplayName
-        description           = "Makes winget usable for the SYSTEM account. Managed by $toolName - edits in the portal are overwritten. $hashMarker$(Get-FileSha256 -Path $ScriptPath)"
-        fileName              = Split-Path -Leaf $ScriptPath
-        scriptContent         = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($ScriptPath))
+        displayName           = $Script.DisplayName
+        description           = "$($Script.Description) Managed by $toolName - edits in the portal are overwritten. $hashMarker$(Get-ManagedScriptHash -Script $Script)"
         runAsAccount          = "system"
         enforceSignatureCheck = $false
         runAs32Bit            = $false
     }
+    if ($Script.Kind -eq "remediation") {
+        $body["@odata.type"]              = "#microsoft.graph.deviceHealthScript"
+        $body["publisher"]                = $toolName
+        $body["detectionScriptContent"]   = ConvertTo-Base64File -Path $Script.FilePaths[0]
+        $body["remediationScriptContent"] = ConvertTo-Base64File -Path $Script.FilePaths[1]
+        return $body
+    }
+    $body["@odata.type"]   = "#microsoft.graph.deviceManagementScript"
+    $body["fileName"]      = Split-Path -Leaf $Script.FilePaths[0]
+    $body["scriptContent"] = ConvertTo-Base64File -Path $Script.FilePaths[0]
+    return $body
+}
 
+function New-AllDevicesAssignment {
+    # Body of the assign action. It replaces the assignments the script has.
+    param([Parameter(Mandatory)]$Script)
+
+    if ($Script.Kind -eq "remediation") {
+        return @{
+            deviceHealthScriptAssignments = @(
+                @{
+                    "@odata.type"        = "#microsoft.graph.deviceHealthScriptAssignment"
+                    target               = $allDevicesTarget
+                    runRemediationScript = $true
+                    runSchedule          = $remediationSchedule
+                }
+            )
+        }
+    }
+    return @{
+        deviceManagementScriptAssignments = @(
+            @{ "@odata.type" = "#microsoft.graph.deviceManagementScriptAssignment"; target = $allDevicesTarget }
+        )
+    }
+}
+
+function Publish-ManagedScript {
+    # Creates or updates the script in Intune. -AssignAllDevices also assigns it to All
+    # devices; without it existing assignments are left alone. Returns the state afterwards.
+    param([Parameter(Mandatory)]$Script, [switch]$AssignAllDevices)
+
+    $current  = Get-ManagedScriptState -Script $Script
+    $scriptId = $current.Id
     if ($current.State -eq "missing") {
-        Write-Log "${prerequisiteDisplayName}: missing - creating..." -Tag "Run"
-        $scriptId = (Invoke-IntuneGraphRequest -Method POST -Path $platformScriptsPath -Body $body).id
+        Write-Log "$($Script.Name): missing - creating the $($Script.Kind)..." -Tag "Run"
+        $scriptId = (Invoke-IntuneGraphRequest -Method POST -Path $Script.GraphPath -Body (New-ManagedScriptBody -Script $Script)).id
     }
     elseif ($current.State -eq "outdated") {
-        Write-Log "${prerequisiteDisplayName}: outdated - updating..." -Tag "Run"
-        Invoke-IntuneGraphRequest -Method PATCH -Path "$platformScriptsPath/$scriptId" -Body $body | Out-Null
+        Write-Log "$($Script.Name): outdated - updating the $($Script.Kind)..." -Tag "Run"
+        Invoke-IntuneGraphRequest -Method PATCH -Path "$($Script.GraphPath)/$scriptId" -Body (New-ManagedScriptBody -Script $Script) | Out-Null
     }
     else {
-        Write-Log "${prerequisiteDisplayName}: up to date." -Tag "Ok"
+        Write-Log "$($Script.Name): up to date." -Tag "Ok"
     }
 
     if ($AssignAllDevices -and -not $current.IsAssignedToAllDevices) {
-        Write-Log "${prerequisiteDisplayName}: assigning to All devices..." -Tag "Run"
-        $assignment = @{
-            deviceManagementScriptAssignments = @(
-                @{ "@odata.type" = "#microsoft.graph.deviceManagementScriptAssignment"; target = $allDevicesTarget }
-            )
-        }
-        Invoke-IntuneGraphRequest -Method POST -Path "$platformScriptsPath/$scriptId/assign" -Body $assignment | Out-Null
-        Write-Log "${prerequisiteDisplayName}: assigned to All devices." -Tag "Ok"
+        Write-Log "$($Script.Name): assigning to All devices..." -Tag "Run"
+        Invoke-IntuneGraphRequest -Method POST -Path "$($Script.GraphPath)/$scriptId/assign" -Body (New-AllDevicesAssignment -Script $Script) | Out-Null
+        Write-Log "$($Script.Name): assigned to All devices." -Tag "Ok"
     }
-    return (Get-PrerequisiteState -ScriptPath $ScriptPath)
+    return (Get-ManagedScriptState -Script $Script)
 }
 
 Export-ModuleMember -Function New-AppSettingsToken, ConvertFrom-AppSettingsToken, Get-TemplateHash, Get-AppCommandLine, Get-AssignmentGroupName, `
-    Get-ManagedApp, New-DeploySession, Publish-WingetApp, Get-PrerequisiteState, Publish-Prerequisite
+    Get-ManagedApp, New-DeploySession, Publish-WingetApp, Get-ManagedScript, Get-ManagedScriptState, Publish-ManagedScript,
+    New-ManagedScriptBody, New-AllDevicesAssignment, ConvertFrom-LegacyDetectionScript, Test-LegacyAppVersion

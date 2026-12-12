@@ -12,6 +12,7 @@ Microsoft Intune does not integrate with WinGet out of the box. `Start-IntuneWin
 - 🚀 **Deploy** them to Intune: app, detection script, icon, dependencies, assignment groups.
 - 🔄 **Update** every app this toolkit uploaded, with one action, when the templates change.
 - 🔧 **Prerequisite**: deploy the script that makes winget work for the SYSTEM account.
+- 🔄 **Updates**: deploy the remediation that upgrades installed apps with winget on a schedule.
 
 It needs neither `winget` nor `IntuneWinAppUtil.exe` on the machine you run it from. The catalog is read from Microsoft's CDN and the `.intunewin` package is written in PowerShell.
 
@@ -57,6 +58,9 @@ Keys: arrows move, Space ticks, Enter confirms, Backspace goes one step back, Es
 
 # Prerequisite, assigned to All devices
 ./Start-IntuneWinGet.ps1 -DeployPrerequisite -AssignAllDevices
+
+# Remediation that keeps installed apps up to date, assigned to All devices
+./Start-IntuneWinGet.ps1 -DeployRemediation -AssignAllDevices
 ```
 
 `-UseDeviceCode` signs in with a device code instead of the browser (SSH, no browser).
@@ -117,14 +121,59 @@ Every uploaded app carries a small JSON tag in its **Notes** field:
 - `templates` is a hash of the three template files. Change a template and every app in the tenant shows as *outdated*.
 - **Update apps already in Intune** (menu) or `-Update` uploads the new package, detection script and command lines to those apps, in place. Settings are read back from the tag, so nothing is asked again.
 - Do not edit the Notes field of these apps - without the tag the toolkit no longer recognises the app.
+- **Assignments are never changed by an update.** They are read before and compared after; should one be gone, it is put back.
+- **Icon on update**: a PNG in `icons/` wins; otherwise the icon the app already has in Intune stays. The catalog icon is only used for an app without one.
+- **Apps of the older toolkit** (`package.ps1` / `deploy.ps1`): an app without tag whose app version is `winget`, `Winget` or `WinGet` (any casing, nothing else) is recognised by the WinGet id in its detection script, listed as *older toolkit version* and offered for update. The update tags it. Its context is kept; an installer override is not, because it only existed inside the old package - redeploy that app with `-Override` if it had one.
 
 ---
 
-## 🔧 Prerequisite: Winget - System Context
+## 🔑 Sign-in
 
-Win32 apps in system context call winget as SYSTEM, which fails on many devices because SYSTEM cannot resolve winget's dependency DLLs. `prerequisites/Winget-SystemContext.ps1` repairs that (a restart is needed afterwards).
+The toolkit signs in on first need. Under **Tenant** at the bottom of the menu: **Sign in** (once signed in it becomes **Sign out**; sign out and in again to switch account or tenant) and **Check sign-in**, which shows account and tenant, checks that every Graph permission was granted and that Graph answers.
 
-From the menu, or `-DeployPrerequisite`, the script is created or updated as an Intune **platform script**. Assigning it to **All devices** is a separate menu entry / `-AssignAllDevices`; without it, assignments are left as they are.
+---
+
+## 📜 Scripts in Intune
+
+The menu lists two scripts under **Scripts**, each with its state in the tenant (`up to date` / `outdated` / `not in the tenant`, and whether it is assigned to All devices). **Check scripts in Intune** reads the state of both without changing anything. Enter on a row reads the state and offers **Deploy** (create or update, assignments untouched) and **Deploy and assign to All devices** (replaces the assignments the script has).
+
+| Menu name | In Intune | Kind | From | Unattended |
+|---|---|---|---|---|
+| Enable - WinGet for SYSTEM | `🧩 Enable - WinGet for SYSTEM` | platform script | `prerequisites/Enable-WingetSystemContext.ps1` | `-DeployPrerequisite` |
+| Update - WinGet Apps | `🔄 Update - WinGet Apps` | remediation | `remediations/detection.ps1`, `remediation.ps1` | `-DeployRemediation` |
+
+Add `-AssignAllDevices` to assign. A script is `outdated` when the local file differs from what was uploaded (hash in the description), so editing a file and deploying again updates it in place.
+
+**Enable - WinGet for SYSTEM**: Win32 apps in system context call winget as SYSTEM, which fails on many devices because SYSTEM cannot resolve winget's dependency DLLs. The script repairs that (a restart is needed afterwards). A script still named `Winget - System Context` or `⚙️ Set - WinGet System Context` from an earlier version is adopted and renamed.
+
+---
+
+## ♻️ Keeping Apps Up To Date: Remediation Pair
+
+`remediations/detection.ps1` and `remediations/remediation.ps1` are an Intune **Remediation** (Devices > Scripts and remediations) that upgrades installed apps with WinGet on a schedule. Each file is standalone and can be uploaded by hand; the toolkit deploys the pair as `🔄 Update - WinGet Apps` (see above), assigned daily at 12:00 device time.
+
+1. Edit the config block at the top. `$listMode`, `$blacklistApps` and `$whitelistApps` must be **the same in both files** (`tests/Test-Modules.ps1` checks this).
+2. Deploy from the menu or with `-DeployRemediation`. By hand: create the script package with both files, run as SYSTEM (logged-on credentials: No), 64-bit PowerShell: Yes, signature check: No, then assign and schedule.
+3. Needs WinGet working as SYSTEM, see the prerequisite above.
+
+| | Detection | Remediation |
+|---|---|---|
+| Exit 0 | nothing pending, or WinGet unavailable | no failure (apps may be deferred) |
+| Exit 1 | updates pending, remediation runs | at least one app failed |
+| Last output line (shown in the portal) | `Available: 7zip.7zip 24.08 -> 24.09; ...` | `Updated: ... \| Failed: ... \| Deferred: ...` |
+
+Per app the remediation tries, each step only while the one before left the update open:
+
+1. `winget upgrade` per scope of `$wingetScopeLadderOrder` (default `machine`, then no scope). The next scope is tried on "no package found" / "no applicable installer".
+2. The same once more with `--locale` (`$wingetLocaleWorkaround`) after "no package found".
+3. `winget install --version` for ids in `$wingetInstallFallbackAllowlist`.
+4. `winget upgrade --uninstall-previous` for ids in `$wingetUninstallPreviousAllowlist` (off by default, risky).
+
+An exit code alone does not count: after every reported success the upgrade list is read again, and an app whose old version is still listed is treated as not updated (next step, else `Failed` with "WinGet reported success, but <version> is still installed"). Apps are processed in random order so one slow app cannot starve the same ones every run.
+
+A hash mismatch or download error is retried once; a corrupt source resets the `winget` source once per run; "another installation in progress" is waited for (`$wingetInProgressMaxRetries` x `$wingetInProgressWaitSeconds`). Transient errors defer the app to the next run. After `$runTimeLimitMinutes` the remaining apps are deferred so the run ends with its summary line.
+
+Logs: `%ProgramData%\IntuneLogs\Scripts\WinGet-Update\<yyyyMMdd>-detection.log` / `-remediation.log`, newest 7 kept. Set `$logDebug = $true` for the winget command lines and output.
 
 ---
 
@@ -147,7 +196,7 @@ From the menu, or `-DeployPrerequisite`, the script is created or updated as an 
 |---|---|
 | `logs/yyyy-MM-dd.log` (this folder) | What the toolkit did |
 | `%ProgramData%\IntuneLogs\Applications\<WingetAppId>\yyyyMMdd-install.log` | On the device, also `-uninstall.log` and `-detection.log`; the newest 7 files per kind are kept |
-| `%ProgramData%\IntuneLogs\Scripts\Winget-SystemContext.log` | The prerequisite script |
+| `%ProgramData%\IntuneLogs\Scripts\Enable-WingetSystemContext.log` | The prerequisite script |
 
 ---
 
@@ -171,7 +220,8 @@ pwsh/
   IntuneGraph.psm1          Graph sign-in and requests
   Win32Deploy.psm1          apps, tags, groups, dependencies, prerequisite
 templates/                  install.ps1, uninstall.ps1, detection.ps1 - what runs on devices
-prerequisites/              Winget-SystemContext.ps1
+prerequisites/              Enable-WingetSystemContext.ps1
+remediations/               detection.ps1, remediation.ps1 - scheduled WinGet upgrades
 icons/                      optional PNG icons
 tests/Test-Modules.ps1      offline self-test
 build/, cache/, logs/       generated, not in git
@@ -185,7 +235,7 @@ build/, cache/, logs/       generated, not in git
 ./tests/Test-Modules.ps1
 ```
 
-Offline: package round-trip (decrypt and compare), SQLite reader, manifest parsing, settings token, template log rotation, BOM / ASCII check.
+Offline: package round-trip (decrypt and compare), SQLite reader, manifest parsing, settings token, template log rotation, BOM / ASCII check, the remediation pair (shared code identical, upgrade table parser, upgrade steps against a fake winget).
 
 ---
 

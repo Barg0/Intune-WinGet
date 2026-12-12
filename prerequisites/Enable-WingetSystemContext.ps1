@@ -2,7 +2,7 @@
 $scriptStartTime = Get-Date
 
 # ---------------------------[ Script Name ]---------------------------
-$scriptName  = "Winget-SystemContext"
+$scriptName  = "Enable-WingetSystemContext"
 $logFileName = "$($scriptName).log"
 
 # ---------------------------[ Logging Setup ]---------------------------

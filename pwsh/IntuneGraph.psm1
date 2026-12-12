@@ -7,7 +7,7 @@
 $graphBaseUri = "https://graph.microsoft.com/beta"
 $graphScopes  = @(
     "DeviceManagementApps.ReadWrite.All",            # Win32 apps
-    "DeviceManagementConfiguration.ReadWrite.All",   # platform script (Winget - System Context)
+    "DeviceManagementConfiguration.ReadWrite.All",   # platform script and remediation
     "Group.ReadWrite.All"                            # Win - SW - RQ/AV - <app> groups
 )
 $authenticationModule = "Microsoft.Graph.Authentication"
@@ -21,7 +21,8 @@ function Connect-IntuneGraph {
     }
     Import-Module $authenticationModule -ErrorAction Stop
 
-    $connectParameters = @{ Scopes = $graphScopes; NoWelcome = $true; ErrorAction = "Stop" }
+    # User.Read on top: enough to read the tenant's name, and not required for anything else.
+    $connectParameters = @{ Scopes = ($graphScopes + "User.Read"); NoWelcome = $true; ErrorAction = "Stop" }
     if ($TenantId) { $connectParameters["TenantId"] = $TenantId }
     if ($UseDeviceCode) { $connectParameters["UseDeviceAuthentication"] = $true }
     Connect-MgGraph @connectParameters | Out-Null
@@ -34,7 +35,24 @@ function Get-IntuneConnection {
     if (-not (Get-Command -Name Get-MgContext -ErrorAction SilentlyContinue)) { return $null }
     $context = Get-MgContext
     if ($null -eq $context) { return $null }
-    return [PSCustomObject]@{ Account = $context.Account; TenantId = $context.TenantId }
+    $missingScopes = @($graphScopes | Where-Object { @($context.Scopes) -notcontains $_ })
+    return [PSCustomObject]@{ Account = $context.Account; TenantId = $context.TenantId; MissingScopes = $missingScopes }
+}
+
+function Get-IntuneTenantName {
+    # Display name of the signed-in tenant; $null when it cannot be read (the id still shows).
+    try {
+        $organization = @((Invoke-IntuneGraphRequest -Path "organization?`$select=id,displayName").value) | Select-Object -First 1
+        return $organization.displayName
+    }
+    catch {
+        return $null
+    }
+}
+
+function Disconnect-IntuneGraph {
+    # Ends the Graph session of this process; the next request needs a new sign-in.
+    if (Get-Command -Name Disconnect-MgGraph -ErrorAction SilentlyContinue) { Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null }
 }
 
 function Invoke-IntuneGraphRequest {
@@ -52,7 +70,9 @@ function Invoke-IntuneGraphRequest {
         ErrorAction = "Stop"
     }
     if ($null -ne $Body) {
-        $request["Body"]        = ($Body | ConvertTo-Json -Depth 10 -Compress)
+        # Non-ASCII (an emoji in a display name) as \uXXXX: valid JSON whatever encoding the request uses.
+        $json = ($Body | ConvertTo-Json -Depth 10 -Compress)
+        $request["Body"]        = [regex]::Replace($json, '[^\x00-\x7F]', { param($match) '\u{0:x4}' -f [int][char]$match.Value })
         $request["ContentType"] = "application/json"
     }
     try {
@@ -100,4 +120,4 @@ function Get-IntuneGraphCollection {
     }
 }
 
-Export-ModuleMember -Function Connect-IntuneGraph, Get-IntuneConnection, Invoke-IntuneGraphRequest, Get-IntuneGraphCollection
+Export-ModuleMember -Function Connect-IntuneGraph, Disconnect-IntuneGraph, Get-IntuneConnection, Get-IntuneTenantName, Invoke-IntuneGraphRequest, Get-IntuneGraphCollection

@@ -15,6 +15,10 @@
        yyyyMMdd-<kind>.log and keeps the newest 7 log files of its kind.
     5. Guidelines: every .ps1 / .psm1 is UTF-8 with BOM and ASCII only.
     6. No exported function is shadowed by an alias from Microsoft.Graph.Authentication.
+    8. Scripts deployed to Intune: names, Graph bodies and the remediation assignment.
+    9. Apps of the older toolkit: the WinGet id is read from their detection script.
+    7. Remediation pair: both scripts parse, their shared functions and list config are
+       identical, the upgrade table parser, and the upgrade steps against a fake winget.
     Exits 0 when every check passes.
 #>
 [CmdletBinding()]
@@ -285,6 +289,161 @@ try {
     }
     else {
         Write-Host "[ skip ] Microsoft.Graph.Authentication not installed - clash check skipped" -ForegroundColor DarkGray
+    }
+    # ---------------------------[ 9. Apps of the older toolkit ]---------------------------
+    $legacyScript = "# detection`r`n`$applicationName  = '7-Zip'`r`n`$wingetAppId      = '7zip.7zip'`r`n`$installContext   = 'system'`r`n"
+    $legacyBase64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($legacyScript))
+    Write-CheckResult "older toolkit: WinGet id read from its detection script" ((ConvertFrom-LegacyDetectionScript -ScriptContent $legacyBase64) -eq "7zip.7zip")
+    $earlyScript = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("`$applicationName = `"7-Zip`"`n`$wingetAppID = `"7zip.7zip`"`n"))
+    Write-CheckResult "older toolkit: earliest spelling (`$wingetAppID, double quotes) is read too" ((ConvertFrom-LegacyDetectionScript -ScriptContent $earlyScript) -eq "7zip.7zip")
+    $acceptedVersions = @(@("winget", "Winget", "WinGet", " WINGET ") | Where-Object { Test-LegacyAppVersion -AppVersion $_ })
+    $rejectedVersions = @(@("WinGet 2", "1.0", "", "WinGet-Update") | Where-Object { Test-LegacyAppVersion -AppVersion $_ })
+    Write-CheckResult "older toolkit: app version winget / Winget / WinGet counts, nothing else does" (($acceptedVersions.Count -eq 4) -and ($rejectedVersions.Count -eq 0))
+    $currentDetection = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes((Join-Path $templatesDirectory "detection.ps1")))
+    $foreignScript    = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("if (Test-Path 'C:\x') { 'found' }"))
+    $unfilledScript   = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("`$wingetAppId      = '__WINGET_APP_ID__'"))
+    $isRejected = ($null -eq (ConvertFrom-LegacyDetectionScript -ScriptContent $foreignScript)) -and ($null -eq (ConvertFrom-LegacyDetectionScript -ScriptContent $unfilledScript)) -and
+        ($null -eq (ConvertFrom-LegacyDetectionScript -ScriptContent "not base64 !")) -and ($null -eq (ConvertFrom-LegacyDetectionScript -ScriptContent ""))
+    Write-CheckResult "older toolkit: foreign script, unfilled placeholder, broken and empty content give no id" $isRejected
+    Write-CheckResult "older toolkit: today's detection template is not taken for an old one ($(ConvertFrom-LegacyDetectionScript -ScriptContent $currentDetection))" ($null -eq (ConvertFrom-LegacyDetectionScript -ScriptContent $currentDetection))
+
+    # ---------------------------[ 8. Scripts deployed to Intune ]---------------------------
+    $managedScripts = @(Get-ManagedScript -ToolkitRoot $rootDirectory)
+    $missingFiles   = @($managedScripts | ForEach-Object { $_.FilePaths } | Where-Object { -not (Test-Path -Path $_) })
+    Write-CheckResult "scripts: prerequisite and remediation, every file exists ($($missingFiles -join ', '))" (($managedScripts.Count -eq 2) -and ($missingFiles.Count -eq 0))
+
+    $prerequisiteScript = $managedScripts | Where-Object { $_.Key -eq "prerequisite" }
+    $remediationScript  = $managedScripts | Where-Object { $_.Key -eq "remediation" }
+    $isNamed = ($prerequisiteScript.DisplayName -eq ([char]::ConvertFromUtf32(0x1F9E9) + " Enable - WinGet for SYSTEM")) -and
+        ($remediationScript.DisplayName -eq ([char]::ConvertFromUtf32(0x1F504) + " Update - WinGet Apps")) -and
+        ($prerequisiteScript.FormerNames -contains "Winget - System Context")
+    Write-CheckResult "scripts: display names carry their emoji, former prerequisite names are adopted" $isNamed
+
+    $platformBody = New-ManagedScriptBody -Script $prerequisiteScript
+    $platformText = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($platformBody.scriptContent))
+    $isPlatformBody = ($platformBody."@odata.type" -eq "#microsoft.graph.deviceManagementScript") -and ($platformBody.fileName -eq "Enable-WingetSystemContext.ps1") -and
+        ($platformBody.runAsAccount -eq "system") -and (-not $platformBody.runAs32Bit) -and $platformText.Contains("Enable-WingetSystemContext") -and ($platformBody.description -match "sha256:[0-9a-f]{64}$")
+    Write-CheckResult "scripts: platform script body (system, 64-bit, file content, hash in description)" $isPlatformBody
+
+    $pairBody      = New-ManagedScriptBody -Script $remediationScript
+    $detectionText = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($pairBody.detectionScriptContent))
+    $remedyText    = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($pairBody.remediationScriptContent))
+    $isPairBody = ($pairBody."@odata.type" -eq "#microsoft.graph.deviceHealthScript") -and ($pairBody.runAsAccount -eq "system") -and (-not $pairBody.runAs32Bit) -and
+        $detectionText.Contains('$logKind          = "detection"') -and $remedyText.Contains('$logKind          = "remediation"') -and ($pairBody.description -match "sha256:[0-9a-f]{16}-[0-9a-f]{16}$")
+    Write-CheckResult "scripts: remediation body (detection and remediation in their fields, hash of both)" $isPairBody
+
+    $pairAssignment = (New-AllDevicesAssignment -Script $remediationScript).deviceHealthScriptAssignments[0]
+    $isPairAssignment = $pairAssignment.runRemediationScript -and ($pairAssignment.target."@odata.type" -eq "#microsoft.graph.allDevicesAssignmentTarget") -and
+        ($pairAssignment.runSchedule."@odata.type" -eq "#microsoft.graph.deviceHealthScriptDailySchedule") -and ($pairAssignment.runSchedule.interval -eq 1)
+    Write-CheckResult "scripts: remediation assignment (All devices, remediation on, daily)" $isPairAssignment
+
+    # ---------------------------[ 7. Remediation pair ]---------------------------
+    # detection.ps1 and remediation.ps1 are uploaded separately, so each carries its own
+    # copy of the shared code. The copies must not drift.
+    $remediationsDirectory = Join-Path $rootDirectory "remediations"
+    $pairTexts      = @{}
+    $pairFunctions  = @{}
+    $pairStatements = @{}
+    foreach ($pairName in @("detection", "remediation")) {
+        $pairPath    = Join-Path $remediationsDirectory "$pairName.ps1"
+        $parseErrors = $null
+        $scriptAst   = [System.Management.Automation.Language.Parser]::ParseFile($pairPath, [ref]$null, [ref]$parseErrors)
+        Write-CheckResult "remediations $pairName.ps1: parses" ($parseErrors.Count -eq 0)
+
+        $pairTexts[$pairName]      = [System.IO.File]::ReadAllText($pairPath)
+        $pairFunctions[$pairName]  = @{}
+        $pairStatements[$pairName] = New-Object System.Collections.Generic.List[string]
+        foreach ($statement in $scriptAst.EndBlock.Statements) {
+            $isFunction = $statement -is [System.Management.Automation.Language.FunctionDefinitionAst]
+            if ($isFunction) { $pairFunctions[$pairName][$statement.Name] = $statement.Extent.Text }
+            if ($isFunction -or ($statement -is [System.Management.Automation.Language.AssignmentStatementAst])) {
+                $pairStatements[$pairName].Add($statement.Extent.Text)
+            }
+        }
+    }
+    $sharedNames = @($pairFunctions["detection"].Keys | Where-Object { $pairFunctions["remediation"].ContainsKey($_) })
+    $driftedNames = @($sharedNames | Where-Object { $pairFunctions["detection"][$_] -ne $pairFunctions["remediation"][$_] })
+    Write-CheckResult "remediations: $($sharedNames.Count) shared functions identical in both scripts ($($driftedNames -join ', '))" (($sharedNames.Count -ge 10) -and ($driftedNames.Count -eq 0))
+
+    $listConfigPattern = '(?s)\$listMode = .*?\$whitelistApps = @\(.*?\)'
+    $detectionLists    = [regex]::Match($pairTexts["detection"], $listConfigPattern).Value
+    $remediationLists  = [regex]::Match($pairTexts["remediation"], $listConfigPattern).Value
+    Write-CheckResult "remediations: list mode, blacklist and whitelist identical in both scripts" (($detectionLists.Length -gt 0) -and ($detectionLists -eq $remediationLists))
+
+    # Functions and settings of remediation.ps1, without its main part, in a child scope.
+    $fakeWingetPath = Join-Path $workDirectory "fake-winget.ps1"
+    Set-Content -Path $fakeWingetPath -Value @'
+$joined = $args -join ' '
+Add-Content -Path $env:FAKE_WINGET_CALLS -Value $joined
+foreach ($rule in ($env:FAKE_WINGET_RULES -split ';')) {
+    $pattern, $code, $text = $rule -split '=>'
+    if ($joined -like $pattern) { if ($text) { $text }; exit ([int]$code) }
+}
+exit 0
+'@
+    $env:FAKE_WINGET_CALLS = Join-Path $workDirectory "fake-winget-calls.txt"
+    & {
+        . ([scriptblock]::Create(($pairStatements["remediation"] -join "`n")))
+        function Write-Log { param([string]$Message, [string]$Tag) }
+        $wingetPath                     = $fakeWingetPath
+        $wingetInProgressWaitSeconds    = 0
+        $wingetDownloadRetryWaitSeconds = 0
+        $wingetInProgressMaxRetries     = 2
+        $wingetScopeLadderOrder         = @("machine", "none")
+        $wingetInstallFallbackAllowlist = @("Listed.*")
+
+        $ellipsis = [string][char]0x2026
+        $tableText = @(
+            "   - ",
+            "Name               Id             Version  Available",
+            "----------------------------------------------------",
+            "7-Zip 24.08 (x64)  7zip.7zip      24.08    24.09",
+            "Some Tool          Vendor.Tool    Unknown  2.0",
+            "Same Tool          Vendor.Same    1.0      1.0",
+            "2 upgrades available.",
+            "The following packages require explicit targeting for upgrade:",
+            "Name     Id            Version  Available",
+            "-----------------------------------------",
+            "Discord  Discord.Dis$ellipsis  1.0.9    1.0.10",
+            "short.line"
+        ) -join "`r`n"
+        $rows = @(ConvertFrom-WingetUpgradeOutput -RawOutput $tableText)
+        $rowText = ($rows | ForEach-Object { "$($_.AppId)|$($_.CurrentVersion)|$($_.AvailableVersion)" }) -join ","
+        Write-CheckResult "remediations parser: two tables, unknown and equal versions left out ($rowText)" ($rowText -eq "7zip.7zip|24.08|24.09,Discord.Dis|1.0.9|1.0.10")
+
+        $noPackage = "-1978335212"
+        $stillListedTable = @("Name   Id         Version  Available", "------------------------------------", "Plain  Plain.App  1.0      2.0") -join "`n"
+        $cases = @(
+            @{ Name = "next scope after 'no package' in machine scope"; AppId = "Plain.App"; Rules = "*--scope machine*=>$noPackage"
+               Outcome = "Updated"; Calls = 2; LastCall = "upgrade --id Plain.App*winget" }
+            @{ Name = "exit 0 with 'No applicable upgrade' is not a success"; AppId = "Plain.App"; Rules = "*--scope machine*=>0=>No applicable upgrade found."
+               Outcome = "Updated"; Calls = 2; LastCall = "upgrade --id Plain.App*winget" }
+            @{ Name = "locale pass, then no install fallback off the allowlist"; AppId = "Plain.App"; Rules = "*=>$noPackage"
+               Outcome = "Failed"; Calls = 4; LastCall = "upgrade *--locale en-US" }
+            @{ Name = "install fallback for an allowlisted id"; AppId = "Listed.App"; Rules = "upgrade*=>$noPackage"
+               Outcome = "Updated"; Calls = 5; LastCall = "install --id Listed.App -e --version 2.0 *--scope machine" }
+            @{ Name = "installation in progress is waited for, then deferred"; AppId = "Plain.App"; Rules = "*=>-1978334974"
+               Outcome = "Deferred"; Calls = 3; LastCall = "*--scope machine" }
+            @{ Name = "download error is retried once, then deferred"; AppId = "Plain.App"; Rules = "*=>-1978335224"
+               Outcome = "Deferred"; Calls = 2; LastCall = "*--scope machine" }
+            @{ Name = "'another version already installed' is a failure"; AppId = "Plain.App"; Rules = "*=>-1978334963"
+               Outcome = "Failed"; Calls = 1; LastCall = "*--scope machine" }
+            @{ Name = "success exit code with the old version still listed is a failure"; AppId = "Plain.App"; Rules = "upgrade --source*=>0=>$stillListedTable"
+               Outcome = "Failed"; Calls = 1; LastCall = "upgrade --id Plain.App*--scope machine" }
+            @{ Name = "source error resets the winget source once and runs again"; AppId = "Plain.App"; Rules = "upgrade*=>-1978335222"
+               Outcome = "Failed"; Calls = 4; LastCall = "upgrade *--scope machine" }
+        )
+        foreach ($case in $cases) {
+            Set-Content -Path $env:FAKE_WINGET_CALLS -Value $null
+            $env:FAKE_WINGET_RULES   = $case.Rules
+            $script:isSourceRepaired = $false
+            $update  = [PSCustomObject]@{ AppId = $case.AppId; CurrentVersion = "1.0"; AvailableVersion = "2.0" }
+            $outcome = Update-Application -Update $update
+            # Without the list calls that check a reported success.
+            $calls   = @(Get-Content -Path $env:FAKE_WINGET_CALLS | Where-Object { $_ -and ($_ -notlike "upgrade --source*") })
+            $isAsExpected = ($outcome -eq $case.Outcome) -and ($calls.Count -eq $case.Calls) -and ($calls[-1] -like $case.LastCall)
+            Write-CheckResult "remediations steps: $($case.Name) ($outcome, $($calls.Count) winget calls)" $isAsExpected
+        }
     }
 }
 finally {
