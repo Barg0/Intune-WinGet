@@ -1,0 +1,239 @@
+AppsAndFeaturesEntries:
+- UpgradeCode: '{88785A72-3EAE-4F29-89E3-BC6B19BA9A5B}'
+Author: KeePassXC Team
+Copyright: Copyright (C) 2016-2026 KeePassXC Team <team@keepassxc.org>
+Description: KeePassXC is a modern, secure, and open-source password manager that
+  stores and manages your most sensitive information. You can run KeePassXC on Windows,
+  macOS, and Linux systems. KeePassXC is for people with extremely high demands of
+  secure personal data management. It saves many different types of information, such
+  as usernames, passwords, URLs, attachments, and notes in an offline, encrypted file
+  that can be stored in any location, including private and public cloud solutions.
+  For easy identification and management, user-defined titles and icons can be specified
+  for entries. In addition, entries are sorted into customizable groups. An integrated
+  search function allows you to use advanced patterns to easily find any entry in
+  your database. A customizable, fast, and easy-to-use password generator utility
+  allows you to create passwords with any combination of characters or easy to remember
+  passphrases.
+Documentations:
+- DocumentLabel: Documentation and FAQ
+  DocumentUrl: https://keepassxc.org/docs/
+FileExtensions:
+- kdb
+- kdbx
+InstallationMetadata:
+  DefaultInstallLocation: '%ProgramFiles%/KeePassXC'
+InstallerSwitches:
+  InstallLocation: INSTALL_ROOT="<INSTALLPATH>"
+InstallerType: wix
+Installers:
+- Architecture: x64
+  Dependencies:
+    PackageDependencies:
+    - PackageIdentifier: Microsoft.VCRedist.2015+.x64
+  InstallerSha256: 4F105AF5BA780428718C8BE5614CF95DECEED5CB3B474A9BD624C5DF81CEC6E5
+  InstallerUrl: https://github.com/keepassxreboot/keepassxc/releases/download/2.8.0/KeePassXC-2.8.0-x64.msi
+  ProductCode: '{7B154FB8-DD64-452C-9B09-64AD98205DE1}'
+- Architecture: arm64
+  Dependencies:
+    PackageDependencies:
+    - PackageIdentifier: Microsoft.VCRedist.2015+.arm64
+  InstallerSha256: 85EB8F60A7780136B82D672B834822B7047E773D824459ACCE4F118C4BFDE1C1
+  InstallerUrl: https://github.com/keepassxreboot/keepassxc/releases/download/2.8.0/KeePassXC-2.8.0-ARM64.msi
+  ProductCode: '{50FB50D0-44F0-4F21-861D-EDEA05A7F061}'
+License: GPL-2.0-or-later
+LicenseUrl: https://github.com/keepassxreboot/keepassxc/blob/HEAD/COPYING
+Localization:
+- Description: "KeePassXC \u662F\u4E00\u6B3E\u73B0\u4EE3\u3001\u5B89\u5168\u3001\u5F00\u6E90\u7684\u5BC6\u7801\u7BA1\u7406\u5668\uFF0C\u53EF\u5B58\u50A8\u548C\u7BA1\u7406\u60A8\u6700\u654F\u611F\u7684\u4FE1\u606F\u3002\u60A8\u53EF\u4EE5\u5728
+    Windows\u3001macOS \u548C Linux \u7CFB\u7EDF\u4E0A\u8FD0\u884C KeePassXC\u3002KeePassXC
+    \u9002\u7528\u4E8E\u5BF9\u4E2A\u4EBA\u6570\u636E\u5B89\u5168\u7BA1\u7406\u6709\u6781\u9AD8\u8981\u6C42\u7684\u7528\u6237\uFF0C\u53EF\u5C06\u7528\u6237\u540D\u3001\u5BC6\u7801\u3001URL\u3001\u9644\u4EF6\u548C\u5907\u6CE8\u7B49\u591A\u79CD\u4E0D\u540C\u7C7B\u578B\u7684\u4FE1\u606F\u4FDD\u5B58\u5728\u79BB\u7EBF\u52A0\u5BC6\u6587\u4EF6\u4E2D\uFF0C\u5B58\u50A8\u81F3\u5305\u62EC\u79C1\u6709\u4E91\u548C\u516C\u5171\u4E91\u89E3\u51B3\u65B9\u6848\u5728\u5185\u7684\u4EFB\u4F55\u4F4D\u7F6E\u3002\u4E3A\u4FBF\u4E8E\u8BC6\u522B\u548C\u7BA1\u7406\uFF0C\u60A8\u53EF\u4EE5\u4E3A\u6761\u76EE\u8BBE\u7F6E\u6807\u9898\u548C\u56FE\u6807\uFF0C\u5E76\u6839\u636E\u81EA\u5B9A\u4E49\u5206\u7EC4\u5BF9\u6761\u76EE\u8FDB\u884C\u6392\u5E8F\u3002\u540C\u65F6\uFF0C\u60A8\u8FD8\u53EF\u4EE5\u5728\u96C6\u6210\u7684\u641C\u7D22\u529F\u80FD\u4E2D\u4F7F\u7528\u9AD8\u7EA7\u6A21\u5F0F\u8F7B\u677E\u67E5\u627E\u6570\u636E\u5E93\u4E2D\u7684\u4EFB\u4F55\u6761\u76EE\uFF0C\u5E76\u901A\u8FC7\u53EF\u5B9A\u5236\u3001\u5FEB\u901F\u3001\u6613\u7528\u7684\u5BC6\u7801\u751F\u6210\u5668\u5DE5\u5177\u4F7F\u7528\u4EFB\u610F\u5B57\u7B26\u7EC4\u5408\u6216\u6613\u4E8E\u8BB0\u5FC6\u7684\u53E3\u4EE4\u521B\u5EFA\u5BC6\u7801\u3002"
+  Documentations:
+  - DocumentLabel: "\u6587\u6863\u548C\u5E38\u89C1\u95EE\u9898"
+    DocumentUrl: https://keepassxc.org/docs/
+  PackageLocale: zh-CN
+  ShortDescription: "KeePassXC \u662F Windows \u5E94\u7528\u7A0B\u5E8F\u201CKeepass
+    Password Safe\u201D\u7684\u793E\u533A\u9A71\u52A8\u8DE8\u5E73\u53F0\u79FB\u690D\u7248\u3002"
+  Tags:
+  - "\u4FDD\u62A4"
+  - "\u51ED\u636E"
+  - "\u5B89\u5168"
+  - "\u5BC6\u7801"
+ManifestType: merged
+ManifestVersion: 1.12.0
+Moniker: keepassxc
+PackageIdentifier: KeePassXCTeam.KeePassXC
+PackageLocale: en-US
+PackageName: KeePassXC
+PackageUrl: https://keepassxc.org/
+PackageVersion: 2.8.0
+PrivacyUrl: https://keepassxc.org/privacy/
+Publisher: KeePassXC Team
+PublisherSupportUrl: https://github.com/keepassxreboot/keepassxc/issues
+PublisherUrl: https://keepassxc.org/
+ReleaseDate: 2026-10-21
+ReleaseNotes: 'New Features
+
+  - Add remote database synchronization and import using external tools [#7222, #10896,
+  #11271]
+
+  - Allow configuring keyboard shortcuts [#9643]
+
+  - SSH Agent: Add support for generating RSA, ECDSA, and Ed25519 keys [#7215]
+
+  - Linux: Add Wayland Auto-Type support using XDG Desktop Portals [#13359, #13449,
+  #13579, #13770, #13810]
+
+  - Linux: Add Quick Unlock using Polkit (adds a UUID to public metadata, marking
+  database as modified on first launch) [#8983]
+
+  - Linux Add AArch64 AppImage [#13816]
+
+  - macOS: Allow Quick Unlock using the device password when Touch ID is unavailable
+  [#11410]
+
+  - Windows: Allow administrators to enforce certain user settings via global Group
+  Policy overrides [#11223]
+
+  - Windows: Add native Arm64 builds [#13678, #13727]
+
+  Major Changes
+
+  - Migrate to Qt 6 [#11651, #7783, #13456, #13473, #13684, #13784]
+
+  - Linux: Store application state in XDG_STATE_HOME instead of XDG_CACHE_HOME [#9755]
+
+  - Build: Bundle build features under a single KPXC_MINIMAL CMake option [#11003]
+
+  Security Fixes
+
+  - Fix use-after-free when importing crafted KDB files (CVE-2026-69150; Credits:
+  A. Ramos (@aramosf)) [#13500]
+
+  - Browser: Prevent entry reference injection when creating or updating entries via
+  browser extension (CVE-PENDING; Credits: Davonte (@BadPingHere)) [#13580, #13670,
+  #13688]
+
+  - Browser: Fix out-of-bounds writes when encrypting and decrypting native messaging
+  messages (CVE-PENDING; Credits: @sigure21) [#13679]
+
+  - Windows: Randomize shared memory mapping names when sending SSH keys to Pageant
+  (CVE-PENDING; Credits: NATO Cyber Security Centre (NCSC), Viktor Markopoulos NCIA/NCSC)
+  [#13680]
+
+  - Fix integer overflow and out-of-bounds read in legacy KDB importer (CVE-PENDING;
+  Credits: NATO Cyber Security Centre (NCSC), Viktor Markopoulos NCIA/NCSC) [#13682]
+
+  - Secret Service: Exclude protected attributes from attribute listings (Credits:
+  Koda Reef (@kodareef5)) [#13674]
+
+  - Windows: Fix clipboard exclusion format name (Credits: @ByeWhiteLists) [#13352]
+
+  - Improve clearing of decrypted database fragments from memory used by zlib [#13677]
+
+  Changes
+
+  - Change Clone Entry shortcut to Ctrl+D [#10903]
+
+  - Show suggestions when adding or renaming additional attributes [#13633]
+
+  - Add passkey and TOTP entry counts to database statistics in GUI and CLI [#13632]
+
+  - Remove legacy KeePassHTTP attribute conversion [#8007]
+
+  - Browser: Support get-database-entries request to list entry titles, URLs, and
+  UUIDs [#7292]
+
+  - CLI: Reduce GUI library dependencies and simplify line reader code [#9701, #13330]
+
+  - Proton Pass Importer: Support Wi-Fi, SSH keys, and unknown entry types [#13148]
+
+  - Update translations and clean up code [#9702, #12611, #13258, #8008, #7999, #7998]
+
+  Fixes
+
+  - Fix application lockups on systems with one or two CPU cores [#13296]
+
+  - Preserve entry custom data in newly created history items [#13573]
+
+  - Fix password strength evaluation for referenced passwords [#13479]
+
+  - Respect password generator settings when auto-generating passwords for new entries
+  [#13277]
+
+  - Fix case-sensitive search with the + prefix modifier [#13493]
+
+  - Fix directory creation error handling [#13508]
+
+  - Fix favicon download redirect limit being ignored [#13663]
+
+  - Fix showing challenge-response credentials without a password [#13615]
+
+  - Fix key file selection link not being clickable when translated incorrectly [#13396]
+
+  - Prevent database unlock controls from shrinking vertically [#13428]
+
+  - Prevent mouse wheel scrolling from changing the unfocused alternative save method
+  setting [#13358]
+
+  - Fix password font size not following application font size [#13658]
+
+  - Fix typos and documentation links [#10124, #10893, #9993]
+
+  - Fix null pointer dereference in Secret Service integration [#13655]
+
+  - Fix ellipsis password reuse tooltip in database reports [#13091]
+
+  - Fix database lock after autosave due to external changes [#13733]
+
+  - Auto-Type: Support {PGDN} placeholder [#13463]
+
+  - Auto-Type: Refactor Auto-Type plugins to integrate them into the main binary [#13469]
+
+  - Browser: Fix showing and closing the password generator [#9984, #9743]
+
+  - Browser: Respect selected database when storing a new passkey [#13798]
+
+  - CSV Import: Fix automatic column mapping for English headers with non-English
+  UI languages [#13531]
+
+  - Secret Service: Fix crash when a database locks while the item access dialog is
+  open [#13598, #13602]
+
+  - SSH Agent: Prevent recursive updates when changing entry settings and attachments
+  [#13068]
+
+  - Linux: Improve AppImage desktop integration [#13470, #13476]
+
+  - Linux: Include keyutils in Snap builds [#10687]
+
+  - Linux: Fix race condition in dark mode detection at startup [#13366]
+
+  - Linux: Do not query X root window without a display with QT_QPA_PLATFORM=offscreen
+  [#13761]
+
+  - Linux: Improve TLS handling im AppImages [#13805]
+
+  - macOS: Improve window tray hide and restore behaviour [#13645]
+
+  - macOS: Use the native temporary directory for the browser integration socket [#13484]
+
+  - macOS: Prevent deleting entries and groups while a modal dialog is open [#13383]
+
+  - macOS: Prevent hiding the menu bar [#13147]
+
+  - macOS: Fix application icon installation for IDE builds [#12679]
+
+  - Windows: Fix SSH Agent builds with MSYS2 [#8708]
+
+  - Build: Fix build-system-related issues [#13278, #13275]'
+ReleaseNotesUrl: https://github.com/keepassxreboot/keepassxc/releases/tag/2.8.0
+Scope: machine
+ShortDescription: "KeePassXC is a cross-platform community-driven port of the Windows
+  application \u201CKeepass Password Safe\u201D."
+Tags:
+- credential
+- password
+- protect
+- protection
+- security
+- vault
+UpgradeBehavior: install

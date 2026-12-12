@@ -1,24 +1,65 @@
+﻿#Requires -Version 5.1
+# ---------------------------[ Parameters ]---------------------------
+# Manual run:  .\install.ps1 -WingetAppId 7zip.7zip -Context system [-Override "/S"] [-Custom "/x"]
+# Intune run:  .\install.ps1 -Base64 <settings>   (written by Start-IntuneWinGet.ps1)
+#
+# -Base64 is UTF-8 JSON, Base64 encoded:
+#   {"wingetAppId":"7zip.7zip","context":"system","override":"","custom":""}
+# One opaque token means no installer switch has to survive the quoting of an Intune
+# command line. Both forms end in the same variables below.
+[CmdletBinding()]
+param(
+    [string]$WingetAppId,
+    [ValidateSet('system', 'user')][string]$Context = 'system',
+    # Replaces the installer's own arguments (winget --override).
+    [string]$Override,
+    # Appended to the installer's silent defaults (winget --custom).
+    [string]$Custom,
+    [string]$Base64
+)
+
 # ---------------------------[ Script Start Timestamp ]---------------------------
 $scriptStartTime = Get-Date
 
-# ---------------------------[ Configuration ]---------------------------
-$applicationName  = '__APPLICATION_NAME__'
-$wingetAppId      = '__WINGET_APP_ID__'
-$installContext   = '__INSTALL_CONTEXT__'
+# ---------------------------[ Settings ]---------------------------
+$settingsError = ''
+if (-not [string]::IsNullOrWhiteSpace($Base64)) {
+    try {
+        $settingsJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($Base64))
+        $settings     = $settingsJson | ConvertFrom-Json
+        $WingetAppId  = [string]$settings.wingetAppId
+        if ($settings.context) { $Context = [string]$settings.context }
+        $Override     = [string]$settings.override
+        $Custom       = [string]$settings.custom
+    }
+    catch {
+        $settingsError = "Settings unreadable (-Base64): $($_.Exception.Message)"
+    }
+}
+if ((-not $settingsError) -and [string]::IsNullOrWhiteSpace($WingetAppId)) {
+    $settingsError = "No WinGet app id: pass -WingetAppId or -Base64"
+}
 
-# Optional: pass a string directly to the installer (e.g. "/silent /configID=XXXXX"). Leave empty for none.
-# See: https://learn.microsoft.com/en-us/windows/package-manager/winget/install (--override)
-# Set from apps.csv InstallOverride column when non-empty.
-$installOverride  = '__INSTALL_OVERRIDE__'
+$wingetAppId     = ([string]$WingetAppId).Trim()
+$installContext  = $Context
+$installOverride = [string]$Override
+$installCustom   = [string]$Custom
 
-$logFileName      = "install.log"
+# The log folder is named after the WinGet id; without one the run still has to log why it failed.
+$applicationName = $wingetAppId -replace '[\\/:*?"<>|]', '_'
+if ([string]::IsNullOrWhiteSpace($applicationName)) { $applicationName = 'Unknown' }
 
 # ---------------------------[ Logging Setup ]---------------------------
 $log           = $true
-$logDebug      = $false
-$logGet        = $true
-$logRun        = $true
+$logDebug      = $false   # Set to $true for verbose DEBUG logging
+$logGet        = $true    # enable/disable all [Get] logs
+$logRun        = $true    # enable/disable all [Run] logs
 $enableLogFile = $true
+
+# One file per day and kind (20261212-install.log); the newest $logFileRetention are kept.
+$logKind          = "install"
+$logFileRetention = 7
+$logFileName      = "$(Get-Date -Format 'yyyyMMdd')-$logKind.log"
 
 if ($installContext -eq 'user') {
     $logFileDirectory = "$env:ProgramData\IntuneLogs\Applications\$($env:USERNAME)\$applicationName"
@@ -36,7 +77,7 @@ if ($enableLogFile -and -not (Test-Path -Path $logFileDirectory)) {
     }
 }
 
-# Logging aligned with https://github.com/Barg0/Intune-WinGet-Update (compact line, I/O warnings).
+# ---------------------------[ Logging Function ]---------------------------
 function Write-Log {
     [CmdletBinding()]
     param (
@@ -51,36 +92,55 @@ function Write-Log {
     if (($Tag -eq "Run")   -and (-not $logRun))   { return }
 
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-    $tagList   = @("Start", "Get", "Run", "Info", "Success", "Error", "Debug", "End")
-    $rawTag    = $Tag.Trim()
 
-    if ($tagList -contains $rawTag) {
-        $rawTag = $rawTag.PadRight(7)
-    }
-    else {
-        $rawTag = "Error "
+    # Five characters wide so the message column lines up. "Success" and "Warning" still
+    # map, so older call sites keep working; an unknown tag renders as error so a typo is loud.
+    $tagMap = @{
+        "start"   = "start"
+        "get"     = "get"
+        "run"     = "run"
+        "info"    = "info"
+        "warn"    = "warn"
+        "warning" = "warn"
+        "ok"      = "o.k."
+        "success" = "o.k."
+        "error"   = "error"
+        "debug"   = "debug"
+        "end"     = "end"
     }
 
-    $color = switch ($rawTag.Trim()) {
-        "Start"   { "Cyan" }
-        "Get"     { "Blue" }
-        "Run"     { "Magenta" }
-        "Info"    { "Yellow" }
-        "Success" { "Green" }
-        "Error"   { "Red" }
-        "Debug"   { "DarkYellow" }
-        "End"     { "Cyan" }
-        default   { "White" }
+    $key = $Tag.Trim().ToLowerInvariant()
+    $shown = $tagMap[$key]
+    if ([string]::IsNullOrWhiteSpace($shown)) { $shown = "error" }
+    $rawTag = $shown.PadRight(5)
+
+    $color = switch ($shown) {
+        "start" { "Cyan" }
+        "get"   { "Blue" }
+        "run"   { "Magenta" }
+        "info"  { "Yellow" }
+        "warn"  { "DarkYellow" }
+        "o.k."  { "Green" }
+        "error" { "Red" }
+        "debug" { "DarkGray" }
+        "end"   { "Cyan" }
+        default { "White" }
     }
 
     $logMessage = "$timestamp [ $rawTag ] $Message"
 
     if ($enableLogFile) {
-        try {
-            Add-Content -Path $logFile -Value $logMessage -Encoding UTF8 -ErrorAction Stop
-        }
-        catch {
-            Write-Warning "Failed to write to log file: $($_.Exception.Message)"
+        # A locked log file is transient (someone tailing it): retry briefly, then drop the
+        # line - logging must never block the run.
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                Add-Content -Path $logFile -Value $logMessage -Encoding UTF8 -ErrorAction Stop
+                break
+            }
+            catch {
+                if ($attempt -eq 3) { break }
+                Start-Sleep -Milliseconds 120
+            }
         }
     }
 
@@ -89,6 +149,25 @@ function Write-Log {
     Write-Host "$rawTag" -NoNewline -ForegroundColor $color
     Write-Host " ] " -NoNewline -ForegroundColor White
     Write-Host "$Message"
+}
+
+# ---------------------------[ Log Retention ]---------------------------
+function Remove-ExpiredLogFile {
+    # File names start with yyyyMMdd, so sorting by name is sorting by date.
+    $expiredLogFiles = Get-ChildItem -Path $logFileDirectory -Filter "*-$logKind.log" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match "^\d{8}-$logKind\.log$" } |
+        Sort-Object Name -Descending |
+        Select-Object -Skip $logFileRetention
+
+    foreach ($expiredLogFile in $expiredLogFiles) {
+        try {
+            Remove-Item -LiteralPath $expiredLogFile.FullName -Force -ErrorAction Stop
+            Write-Log "Log removed: $($expiredLogFile.Name) (keeping $logFileRetention)" -Tag "Debug"
+        }
+        catch {
+            Write-Log "Log not removed: $($expiredLogFile.Name) - $($_.Exception.Message)" -Tag "Warn"
+        }
+    }
 }
 
 # ---------------------------[ Argument Escaping for Winget Override ]---------------------------
@@ -288,6 +367,11 @@ function Test-WingetVersion {
 # ---------------------------[ Script Start ]---------------------------
 Write-Log "==================== Start ====================" -Tag "Start"
 Write-Log "Host $env:COMPUTERNAME | $env:USERNAME | $applicationName" -Tag "Info"
+Remove-ExpiredLogFile
+if ($settingsError) {
+    Write-Log $settingsError -Tag "Error"
+    Complete-Script -ExitCode 1
+}
 Write-Log "Id $wingetAppId | Context $installContext" -Tag "Info"
 
 # ---------------------------[ Winget Install ]---------------------------
@@ -335,8 +419,19 @@ try {
     $maxUnknownRetries      = 3
     $unknownDelaySeconds    = $inProgressDelaySeconds
 
+    # Intune ends an install after 60 minutes (maxRunTimeInMinutes). Waiting stops early
+    # enough that the script still exits on its own and the log says why.
+    $retryBudgetMinutes     = 45
+    $retryDeadline          = $scriptStartTime.AddMinutes($retryBudgetMinutes)
+    function Test-RetryTimeLeft {
+        return ((Get-Date).AddSeconds($inProgressDelaySeconds) -lt $retryDeadline)
+    }
+
     if (-not [string]::IsNullOrWhiteSpace($installOverride)) {
         Write-Log "Override: $installOverride" -Tag "Info"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($installCustom)) {
+        Write-Log "Custom: $installCustom" -Tag "Info"
     }
 
     while ($true) {
@@ -347,6 +442,10 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($installOverride)) {
             $currentArgs += '--override'
             $currentArgs += $installOverride
+        }
+        if (-not [string]::IsNullOrWhiteSpace($installCustom)) {
+            $currentArgs += '--custom'
+            $currentArgs += $installCustom
         }
 
         $attemptLabel = if ($useScope) { "scope $defaultScope" } else { "no scope" }
@@ -389,11 +488,11 @@ try {
                 if ($exitInfo.Category -ne "RetryBusy") { break }
 
                 $inProgressCount++
-            } while ($inProgressCount -le $maxInProgressRetries)
+            } while (($inProgressCount -le $maxInProgressRetries) -and (Test-RetryTimeLeft))
 
-            # Still RetryBusy after max waits; exit 0 so Intune can retry later
+            # Still RetryBusy after max waits or the retry budget; exit 0 so Intune can retry later
             if ($exitInfo.Category -eq "RetryBusy") {
-                Write-Log "RetryBusy (max waits); exit 0 for retry" -Tag "Error"
+                Write-Log "RetryBusy (max waits or ${retryBudgetMinutes} min budget used); exit 0 for retry" -Tag "Error"
                 Complete-Script -ExitCode 0
             }
 
@@ -414,7 +513,7 @@ try {
             }
 
             # --- Unknown: bounded wait/retry (same delay as RetryBusy); then fall through to workarounds/Fail ---
-            if ($exitInfo.Category -eq "Unknown" -and $unknownRetryCount -lt $maxUnknownRetries) {
+            if ($exitInfo.Category -eq "Unknown" -and $unknownRetryCount -lt $maxUnknownRetries -and (Test-RetryTimeLeft)) {
                 $unknownRetryCount++
                 Write-Log "Unknown exit; wait ${unknownDelaySeconds}s (retry $unknownRetryCount/$maxUnknownRetries)" -Tag "Info"
                 Start-Sleep -Seconds $unknownDelaySeconds

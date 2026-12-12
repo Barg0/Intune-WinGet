@@ -1,0 +1,15 @@
+{
+  "tenantId": "",
+  "createAssignmentGroups": true,
+  "groupNameFormat": "Win - SW - {intent} - {app}",
+  "groupBlacklist": [
+    "Microsoft Visual C++*",
+    "Microsoft ODBC Driver*",
+    "Microsoft .NET Runtime*",
+    "Microsoft .NET Windows Desktop Runtime*",
+    "Microsoft ASP.NET Core Hosting Bundle*",
+    "Microsoft ASP.NET Core Runtime*"
+  ],
+  "deployDependencies": true,
+  "minimumWindowsRelease": "21H1"
+}

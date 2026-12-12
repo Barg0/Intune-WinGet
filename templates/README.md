@@ -2,14 +2,14 @@
 
 This folder contains three PowerShell script templates that **run on target devices** when Intune deploys, detects, or uninstalls a Win32 app. These scripts are the core of the system: they call WinGet, handle retries, manage scope fallbacks, and write detailed logs.
 
-You do not normally need to edit these files. `package.ps1` reads your `apps.csv` and generates per-app copies with the correct values filled in. But if you want to understand what happens on the device, customize behavior, use the scripts standalone, or troubleshoot a failed deployment, this document covers everything.
+You do not normally need to edit these files. `Start-IntuneWinGet.ps1` packages `install.ps1` and `uninstall.ps1` unchanged - the same package for every app - and tells them which app to handle through a parameter. But if you want to understand what happens on the device, customize behavior, use the scripts standalone, or troubleshoot a failed deployment, this document covers everything.
 
 ---
 
 ## 📋 Table of Contents
 
 - [📋 What's in Here](#-whats-in-here)
-- [🔧 How Values Are Injected](#-how-values-are-injected)
+- [🔧 How the App Is Passed In](#-how-the-app-is-passed-in)
 - [🛠️ Using Scripts Standalone](#-using-scripts-standalone)
 - [🧪 Testing Locally with PsExec](#-testing-locally-with-psexec)
 - [⚙️ Manual Intune Upload Settings](#-manual-intune-upload-settings)
@@ -35,105 +35,59 @@ You do not normally need to edit these files. `package.ps1` reads your `apps.csv
 
 ---
 
-## 🔧 How Values Are Injected
+## 🔧 How the App Is Passed In
 
-Each template has placeholders at the top. When `package.ps1` generates the per-app scripts, it replaces these placeholders with values from `apps.csv`.
+The templates hold no app. Which app to handle arrives as a parameter, in one of two forms. Both end in the same variables, so there is one code path after the first lines of the script.
 
-**Template (before packaging):**
-
-```powershell
-$applicationName  = '__APPLICATION_NAME__'
-$wingetAppId      = '__WINGET_APP_ID__'
-$installContext   = '__INSTALL_CONTEXT__'
-$installOverride  = '__INSTALL_OVERRIDE__'    # install.ps1 only
-```
-
-**Generated script (after packaging):**
+**Single parameters** - for manual runs and manual Intune uploads:
 
 ```powershell
-$applicationName  = '7-Zip'
-$wingetAppId      = '7zip.7zip'
-$installContext   = 'system'
-$installOverride  = ''
+.\install.ps1   -WingetAppId 7zip.7zip -Context system
+.\install.ps1   -WingetAppId TeamViewer.TeamViewer.Host -Override '/S /CUSTOMCONFIGID=abc123'
+.\uninstall.ps1 -WingetAppId 7zip.7zip
+.\detection.ps1 -WingetAppId 7zip.7zip
 ```
 
-| Placeholder | Used in | Source | Description |
-|-------------|---------|--------|-------------|
-| `__APPLICATION_NAME__` | All three scripts | `apps.csv` > ApplicationName | Display name used in logs and log file paths |
-| `__WINGET_APP_ID__` | All three scripts | `apps.csv` > WingetAppId | WinGet package ID passed to `winget install/uninstall/list` |
-| `__INSTALL_CONTEXT__` | All three scripts | `apps.csv` > InstallContext | `system` or `user` -- controls how WinGet is invoked |
-| `__INSTALL_OVERRIDE__` | install.ps1 only | `apps.csv` > InstallOverride | Extra arguments for `winget install --override` |
+| Parameter | Scripts | Description |
+|-----------|---------|-------------|
+| `-WingetAppId` | all three | WinGet package id passed to `winget install/uninstall/list` |
+| `-Context` | all three | `system` (default) or `user` - controls how WinGet is invoked and where logs go |
+| `-Override` | install.ps1 | Replaces the installer's arguments (`winget install --override`) |
+| `-Custom` | install.ps1 | Appended to the installer's silent arguments (`winget install --custom`) |
 
-Values are stored in single-quoted PowerShell strings. Apostrophes in names (e.g. `Dell's Optimizer`) are automatically escaped as `''`. Double quotes in override values (e.g. `/v "/qn"`) are preserved as literal characters inside single quotes.
+**One packed parameter** - what `Start-IntuneWinGet.ps1` writes into the Intune command line:
+
+```powershell
+.\install.ps1 -Base64 eyJ3aW5nZXRBcHBJZCI6Ijd6aXAuN3ppcCIsImNvbnRleHQiOiJzeXN0ZW0iLCJvdmVycmlkZSI6IiIsImN1c3RvbSI6IiJ9
+```
+
+`-Base64` is UTF-8 JSON, Base64 encoded:
+
+```json
+{"wingetAppId":"7zip.7zip","context":"system","override":"","custom":""}
+```
+
+One opaque token means no installer switch (quotes, spaces, backslashes) has to survive the quoting of an Intune command line. Intune limits a command line to 1024 characters; the toolkit refuses longer ones before uploading.
+
+**Detection** is the exception: Intune runs a detection script without arguments. `detection.ps1` therefore carries one placeholder, `'__SETTINGS_BASE64__'`, which the toolkit replaces with the same token at deploy time. Parameters still win, so manual runs work as shown above.
 
 ---
 
 ## 🛠️ Using Scripts Standalone
 
-You can use these scripts without `package.ps1` or `deploy.ps1` -- for example, to deploy a single app manually or to integrate them into a different deployment system.
-
-### Step 1: Copy the templates
-
-Copy all three scripts from this folder to a new folder:
-
-```
-MyApp/
-├── install.ps1
-├── uninstall.ps1
-└── detection.ps1
-```
-
-### Step 2: Replace the placeholders
-
-Open each script and edit the variables at the top. Replace the `__PLACEHOLDER__` values with real values:
+The scripts run as they are - nothing to edit:
 
 ```powershell
-$applicationName  = 'Google Chrome'
-$wingetAppId      = 'Google.Chrome'
-$installContext   = 'system'
-$installOverride  = ''                    # install.ps1 only
+.\install.ps1   -WingetAppId Google.Chrome
+.\detection.ps1 -WingetAppId Google.Chrome     # exit 0 = installed
+.\uninstall.ps1 -WingetAppId Google.Chrome
 ```
 
-How to find the WinGet App ID:
+To upload manually, package `install.ps1` and `uninstall.ps1` with [IntuneWinAppUtil.exe](https://github.com/microsoft/Microsoft-Win32-Content-Prep-Tool/releases) (or take `build/IntuneWinGet.intunewin`, which `Start-IntuneWinGet.ps1` writes on every deploy), put the parameters on the command line (see [Manual Intune Upload Settings](#-manual-intune-upload-settings)) and, for detection, replace `'__SETTINGS_BASE64__'` in a copy of `detection.ps1` with a token:
 
 ```powershell
-winget search "Google Chrome"
+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"wingetAppId":"Google.Chrome","context":"system"}'))
 ```
-
-```
-Name           Id             Version  Source
-----------------------------------------------
-Google Chrome  Google.Chrome  133.0... winget
-```
-
-Use the **Id** column value.
-
-### Step 3: Run the scripts directly
-
-You can now run these scripts directly from PowerShell:
-
-```powershell
-# Install the app
-.\install.ps1
-
-# Check if it's detected
-.\detection.ps1
-
-# Uninstall it
-.\uninstall.ps1
-```
-
-The scripts will work exactly the same as when Intune runs them. They write logs to `%ProgramData%\IntuneLogs\Applications\<ApplicationName>\`.
-
-### Step 4 (optional): Package for Intune
-
-If you want to deploy through Intune manually, package the scripts using [IntuneWinAppUtil.exe](https://github.com/microsoft/Microsoft-Win32-Content-Prep-Tool/releases):
-
-```cmd
-IntuneWinAppUtil.exe -c "C:\Path\To\MyApp" -s install.ps1 -o "C:\Path\To\Output"
-```
-
-This creates `install.intunewin` containing both `install.ps1` and `uninstall.ps1`. Upload it to Intune manually (see [Manual Intune Upload Settings](#manual-intune-upload-settings) below).
 
 ---
 
@@ -160,37 +114,37 @@ Now navigate to the scripts folder and test the full cycle:
 
 ```powershell
 # 1. Install the app
-cd "C:\Intune-WinGet\apps\Google Chrome\scripts"
-.\install.ps1
+cd "C:\Intune-WinGet\templates"
+.\install.ps1 -WingetAppId Google.Chrome
 
 # 2. Verify detection works
-.\detection.ps1
+.\detection.ps1 -WingetAppId Google.Chrome
 # Expected: exit code 0 (echo $LASTEXITCODE to check)
 
 # 3. Uninstall the app
-.\uninstall.ps1
+.\uninstall.ps1 -WingetAppId Google.Chrome
 
 # 4. Verify detection reports not installed
-.\detection.ps1
+.\detection.ps1 -WingetAppId Google.Chrome
 # Expected: exit code 1
 ```
 
 ### Testing in user context
 
-For apps with `$installContext = 'user'`, no PsExec is needed. Just open a normal PowerShell window and run the scripts directly.
+For user-context apps no PsExec is needed. Open a normal PowerShell window and run the scripts with `-Context user`.
 
 ### Checking the logs
 
 After running, check the logs:
 
 ```powershell
-Get-Content "$env:ProgramData\IntuneLogs\Applications\Google Chrome\install.log"
+Get-Content "$env:ProgramData\IntuneLogs\Applications\Google.Chrome\*-install.log"
 ```
 
 Look for:
-- `[  Success ]` -- operation completed successfully
-- `[  Error   ]` -- something went wrong (the log includes the WinGet exit code and description)
-- `[  Info    ]` -- retry and fallback information
+- `[ o.k.  ]` -- operation completed successfully
+- `[ error ]` -- something went wrong (the log includes the WinGet exit code and description)
+- `[ info  ]` -- retry and fallback information
 
 ### Common testing issues
 
@@ -222,16 +176,16 @@ When uploading a `.intunewin` package manually in [Intune Admin Center](https://
 
 | Setting | Value |
 |---------|-------|
-| Install command | `%WINDIR%\sysnative\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass .\install.ps1` |
-| Uninstall command | `%WINDIR%\sysnative\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass .\uninstall.ps1` |
+| Install command | `%WINDIR%\sysnative\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File .\install.ps1 -WingetAppId <id>` |
+| Uninstall command | `%WINDIR%\sysnative\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File .\uninstall.ps1 -WingetAppId <id>` |
 | Install behavior | System |
 
 **For user context apps:**
 
 | Setting | Value |
 |---------|-------|
-| Install command | `powershell.exe -ExecutionPolicy Bypass -NoProfile -NonInteractive -WindowStyle Hidden .\install.ps1` |
-| Uninstall command | `powershell.exe -ExecutionPolicy Bypass -NoProfile -NonInteractive -WindowStyle Hidden .\uninstall.ps1` |
+| Install command | `powershell.exe -ExecutionPolicy Bypass -NoProfile -NonInteractive -WindowStyle Hidden -File .\install.ps1 -WingetAppId <id> -Context user` |
+| Uninstall command | `powershell.exe -ExecutionPolicy Bypass -NoProfile -NonInteractive -WindowStyle Hidden -File .\uninstall.ps1 -WingetAppId <id> -Context user` |
 | Install behavior | User |
 
 *User context uses `-NoProfile -NonInteractive -WindowStyle Hidden` to reduce visible console window.*
@@ -258,7 +212,7 @@ When uploading a `.intunewin` package manually in [Intune Admin Center](https://
 | Setting | Value |
 |---------|-------|
 | Rules format | Use a custom detection script |
-| Script file | Upload `detection.ps1` |
+| Script file | Upload a copy of `detection.ps1` with the settings token stamped in |
 | Run script as 32-bit | No |
 | Enforce script signature check | No |
 
@@ -496,11 +450,13 @@ All three scripts use the same logging system with timestamped, color-coded, tag
 ### Log location on devices
 
 ```
-%ProgramData%\IntuneLogs\Applications\<ApplicationName>\
-├── install.log
-├── uninstall.log
-└── detection.log
+%ProgramData%\IntuneLogs\Applications\<WingetAppId>\
+├── 20261212-install.log
+├── 20261212-uninstall.log
+└── 20261212-detection.log
 ```
+
+One file per day and kind; a run on the same day appends. Each script keeps the newest **7** files of its own kind and deletes older ones, so a folder holds at most 21 log files. User-context apps log to `Applications\<UserName>\<WingetAppId>\`.
 
 ### Log tags
 
@@ -510,9 +466,10 @@ All three scripts use the same logging system with timestamped, color-coded, tag
 | Get | Blue | Discovery operations (resolving paths, reading data) |
 | Run | Magenta | Execution (WinGet commands, Graph API calls) |
 | Info | Yellow | General status messages |
-| Success | Green | Successful operations |
-| Error | Red | Failures |
-| Debug | DarkYellow | Verbose troubleshooting (only when `$logDebug = $true`) |
+| o.k. | Green | Successful operations (`-Tag "Success"` still maps here) |
+| warn | DarkYellow | Something to look at, the run continues |
+| error | Red | Failures |
+| debug | DarkGray | Verbose troubleshooting (only when `$logDebug = $true`) |
 
 ### Log switches (top of each script)
 
@@ -583,11 +540,11 @@ These are issues in WinGet itself, not in this script. They cannot be fixed by t
 |----------|------------|------------|
 | Environment variables with spaces in override | [winget-cli #2399](https://github.com/microsoft/winget-cli/issues/2399): WinGet's parser stops at the first space inside an expanded variable like `$Env:ProgramFiles` | Use paths without spaces (e.g. `C:\Progra~1\...`) or hardcode the full path |
 | Non-ASCII characters in paths | [winget-cli #4765](https://github.com/microsoft/winget-cli/issues/4765): characters like e, B are encoded incorrectly | Avoid accented characters in usernames or paths when possible |
-| PowerShell variables in override | The generated script uses single-quoted strings, so `$Env:TEMP` is a literal string, not expanded | Use concrete values in `apps.csv`, not PowerShell variables |
+| PowerShell variables in override | The override travels as literal text inside `-Base64`, so `$Env:TEMP` is not expanded | Use concrete values, not PowerShell variables |
 
 ### Override examples
 
-| Scenario | Value in apps.csv | What the installer receives |
+| Scenario | Override value | What the installer receives |
 |----------|------------------|-----------------------------|
 | Default (none) | *(leave empty)* | WinGet uses its built-in silent flags |
 | Force silent | `/silent` | `/silent` |
@@ -603,7 +560,7 @@ For more details on WinGet override handling, see:
 
 ## 🐛 Troubleshooting
 
-These are issues that occur **on the device** when the scripts run. For issues with `package.ps1` or `deploy.ps1`, see the [main README](../README.md#troubleshooting).
+These are issues that occur **on the device** when the scripts run. For issues with `Start-IntuneWinGet.ps1`, see the [main README](../README.md).
 
 | Issue | Solution |
 |-------|----------|
@@ -614,7 +571,6 @@ These are issues that occur **on the device** when the scripts run. For issues w
 | Install fails with "single package" error | Override with spaces/quotes was being split into multiple arguments. This was fixed by using `ProcessStartInfo.ArgumentList`. Make sure you are using the latest template. Re-package and redeploy. |
 | WinGet version check fails | The script exits 0 so Intune can retry after reboot. Deploy Winget-SystemContext to make UWP dependencies available. |
 | Override not applied correctly | Enable `$logDebug = $true` in the script, re-package, redeploy, and check the `[Debug]` log lines for the exact command being invoked. |
-| Non-English Windows causes issues | `package.ps1` normalizes `winget show` output via `jsons/language.json`. If your locale is missing, add it following the existing pattern. This only affects packaging, not on-device scripts. |
 
 ---
 

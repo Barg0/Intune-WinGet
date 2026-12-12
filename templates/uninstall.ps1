@@ -1,19 +1,57 @@
+﻿#Requires -Version 5.1
+# ---------------------------[ Parameters ]---------------------------
+# Manual run:  .\uninstall.ps1 -WingetAppId 7zip.7zip -Context system
+# Intune run:  .\uninstall.ps1 -Base64 <settings>   (written by Start-IntuneWinGet.ps1)
+#
+# -Base64 is UTF-8 JSON, Base64 encoded:
+#   {"wingetAppId":"7zip.7zip","context":"system","override":"","custom":""}
+# One opaque token means no installer switch has to survive the quoting of an Intune
+# command line. Both forms end in the same variables below.
+[CmdletBinding()]
+param(
+    [string]$WingetAppId,
+    [ValidateSet('system', 'user')][string]$Context = 'system',
+    [string]$Base64
+)
+
 # ---------------------------[ Script Start Timestamp ]---------------------------
 $scriptStartTime = Get-Date
 
-# ---------------------------[ Configuration ]---------------------------
-$applicationName  = '__APPLICATION_NAME__'
-$wingetAppId      = '__WINGET_APP_ID__'
-$installContext   = '__INSTALL_CONTEXT__'
+# ---------------------------[ Settings ]---------------------------
+$settingsError = ''
+if (-not [string]::IsNullOrWhiteSpace($Base64)) {
+    try {
+        $settingsJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($Base64))
+        $settings     = $settingsJson | ConvertFrom-Json
+        $WingetAppId  = [string]$settings.wingetAppId
+        if ($settings.context) { $Context = [string]$settings.context }
+    }
+    catch {
+        $settingsError = "Settings unreadable (-Base64): $($_.Exception.Message)"
+    }
+}
+if ((-not $settingsError) -and [string]::IsNullOrWhiteSpace($WingetAppId)) {
+    $settingsError = "No WinGet app id: pass -WingetAppId or -Base64"
+}
 
-$logFileName      = "uninstall.log"
+$wingetAppId     = ([string]$WingetAppId).Trim()
+$installContext  = $Context
+
+# The log folder is named after the WinGet id; without one the run still has to log why it failed.
+$applicationName = $wingetAppId -replace '[\\/:*?"<>|]', '_'
+if ([string]::IsNullOrWhiteSpace($applicationName)) { $applicationName = 'Unknown' }
 
 # ---------------------------[ Logging Setup ]---------------------------
 $log           = $true
-$logDebug      = $false
-$logGet        = $true
-$logRun        = $true
+$logDebug      = $false   # Set to $true for verbose DEBUG logging
+$logGet        = $true    # enable/disable all [Get] logs
+$logRun        = $true    # enable/disable all [Run] logs
 $enableLogFile = $true
+
+# One file per day and kind (20261212-uninstall.log); the newest $logFileRetention are kept.
+$logKind          = "uninstall"
+$logFileRetention = 7
+$logFileName      = "$(Get-Date -Format 'yyyyMMdd')-$logKind.log"
 
 if ($installContext -eq 'user') {
     $logFileDirectory = "$env:ProgramData\IntuneLogs\Applications\$($env:USERNAME)\$applicationName"
@@ -31,7 +69,7 @@ if ($enableLogFile -and -not (Test-Path -Path $logFileDirectory)) {
     }
 }
 
-# Logging aligned with https://github.com/Barg0/Intune-WinGet-Update (compact line, I/O warnings).
+# ---------------------------[ Logging Function ]---------------------------
 function Write-Log {
     [CmdletBinding()]
     param (
@@ -46,36 +84,55 @@ function Write-Log {
     if (($Tag -eq "Run")   -and (-not $logRun))   { return }
 
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-    $tagList   = @("Start", "Get", "Run", "Info", "Success", "Error", "Debug", "End")
-    $rawTag    = $Tag.Trim()
 
-    if ($tagList -contains $rawTag) {
-        $rawTag = $rawTag.PadRight(7)
-    }
-    else {
-        $rawTag = "Error "
+    # Five characters wide so the message column lines up. "Success" and "Warning" still
+    # map, so older call sites keep working; an unknown tag renders as error so a typo is loud.
+    $tagMap = @{
+        "start"   = "start"
+        "get"     = "get"
+        "run"     = "run"
+        "info"    = "info"
+        "warn"    = "warn"
+        "warning" = "warn"
+        "ok"      = "o.k."
+        "success" = "o.k."
+        "error"   = "error"
+        "debug"   = "debug"
+        "end"     = "end"
     }
 
-    $color = switch ($rawTag.Trim()) {
-        "Start"   { "Cyan" }
-        "Get"     { "Blue" }
-        "Run"     { "Magenta" }
-        "Info"    { "Yellow" }
-        "Success" { "Green" }
-        "Error"   { "Red" }
-        "Debug"   { "DarkYellow" }
-        "End"     { "Cyan" }
-        default   { "White" }
+    $key = $Tag.Trim().ToLowerInvariant()
+    $shown = $tagMap[$key]
+    if ([string]::IsNullOrWhiteSpace($shown)) { $shown = "error" }
+    $rawTag = $shown.PadRight(5)
+
+    $color = switch ($shown) {
+        "start" { "Cyan" }
+        "get"   { "Blue" }
+        "run"   { "Magenta" }
+        "info"  { "Yellow" }
+        "warn"  { "DarkYellow" }
+        "o.k."  { "Green" }
+        "error" { "Red" }
+        "debug" { "DarkGray" }
+        "end"   { "Cyan" }
+        default { "White" }
     }
 
     $logMessage = "$timestamp [ $rawTag ] $Message"
 
     if ($enableLogFile) {
-        try {
-            Add-Content -Path $logFile -Value $logMessage -Encoding UTF8 -ErrorAction Stop
-        }
-        catch {
-            Write-Warning "Failed to write to log file: $($_.Exception.Message)"
+        # A locked log file is transient (someone tailing it): retry briefly, then drop the
+        # line - logging must never block the run.
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                Add-Content -Path $logFile -Value $logMessage -Encoding UTF8 -ErrorAction Stop
+                break
+            }
+            catch {
+                if ($attempt -eq 3) { break }
+                Start-Sleep -Milliseconds 120
+            }
         }
     }
 
@@ -84,6 +141,25 @@ function Write-Log {
     Write-Host "$rawTag" -NoNewline -ForegroundColor $color
     Write-Host " ] " -NoNewline -ForegroundColor White
     Write-Host "$Message"
+}
+
+# ---------------------------[ Log Retention ]---------------------------
+function Remove-ExpiredLogFile {
+    # File names start with yyyyMMdd, so sorting by name is sorting by date.
+    $expiredLogFiles = Get-ChildItem -Path $logFileDirectory -Filter "*-$logKind.log" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match "^\d{8}-$logKind\.log$" } |
+        Sort-Object Name -Descending |
+        Select-Object -Skip $logFileRetention
+
+    foreach ($expiredLogFile in $expiredLogFiles) {
+        try {
+            Remove-Item -LiteralPath $expiredLogFile.FullName -Force -ErrorAction Stop
+            Write-Log "Log removed: $($expiredLogFile.Name) (keeping $logFileRetention)" -Tag "Debug"
+        }
+        catch {
+            Write-Log "Log not removed: $($expiredLogFile.Name) - $($_.Exception.Message)" -Tag "Warn"
+        }
+    }
 }
 
 # ---------------------------[ Exit Function ]---------------------------
@@ -174,6 +250,11 @@ function Test-WingetVersion {
 # ---------------------------[ Script Start ]---------------------------
 Write-Log "==================== Start ====================" -Tag "Start"
 Write-Log "Host $env:COMPUTERNAME | $env:USERNAME | $applicationName" -Tag "Info"
+Remove-ExpiredLogFile
+if ($settingsError) {
+    Write-Log $settingsError -Tag "Error"
+    Complete-Script -ExitCode 1
+}
 Write-Log "Id $wingetAppId | Context $installContext" -Tag "Info"
 
 # ---------------------------[ Winget Uninstall ]---------------------------
@@ -207,7 +288,7 @@ try {
         $scopeLabel = if ($useScope) { "scope $defaultScope" } else { "no scope" }
 
         Write-Log "Uninstall ($scopeLabel)" -Tag "Run"
-        $uninstallArgs = @('uninstall', '-e', '--id', $wingetAppId, '--silent', '--accept-source-agreements', '--force')
+        $uninstallArgs = @('uninstall', '-e', '--id', $wingetAppId, '--silent', '--disable-interactivity', '--accept-source-agreements', '--force')
         if ($useScope) { $uninstallArgs += '--scope', $defaultScope }
         Write-Log "winget $($uninstallArgs -join ' ')" -Tag "Debug"
 
