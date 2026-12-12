@@ -6,3 +6,6 @@
 *.png binary
 *.db binary
 *.mszyml binary
+
+# Kept in the repo, left out of "Download ZIP" and release archives.
+tests/ export-ignore
