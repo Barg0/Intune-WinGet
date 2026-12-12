@@ -294,6 +294,9 @@ function Get-WingetExitCodeInfo {
         -1978335217    = @{ Category = "RetryScope"; Description = "No applicable installer" }                     # NO_APPLICABLE_INSTALLER (general)
         
         # --- Fail: unrecoverable without admin or script change ---
+        # The vendor replaced the download and the manifest still has the old hash. Waiting
+        # within a run does not help, and the check cannot be overridden as SYSTEM.
+        -1978335215    = @{ Category = "Fail"; Description = "Installer hash does not match the WinGet manifest - the vendor replaced the download; works again once the manifest is updated" } # INSTALLER_HASH_MISMATCH
         -1978334972    = @{ Category = "Fail"; Description = "Missing dependency" }                          # INSTALL_MISSING_DEPENDENCY
         -1978334968    = @{ Category = "Fail"; Description = "Installation error; contact support" }         # INSTALL_CONTACT_SUPPORT
         -1978334964    = @{ Category = "Fail"; Description = "Installation cancelled by user" }            # INSTALL_CANCELLED_BY_USER
